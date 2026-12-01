@@ -21,15 +21,18 @@ export default {
         });
 
       } catch (error) {
-        console.error("HEALTH_ERROR:", error);
+  console.error("VERIFY_ERROR:", error);
 
-        return Response.json(
-          { error: "Database health check failed" },
-          { status: 500 }
-        );
-      }
-    }
-
+  return Response.json(
+    {
+      error: "Verification request failed",
+      debug: error?.message || String(error),
+      secretExists: Boolean(env.SESSION_SECRET),
+      secretLength: env.SESSION_SECRET?.length ?? 0
+    },
+    { status: 500 }
+  );
+}
     // Create wallet nonce
     if (url.pathname === "/api/nonce") {
       if (request.method !== "POST") {

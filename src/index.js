@@ -4,11 +4,23 @@ import { verifyWallet } from "./verify.js";
 import { createSession, verifySession } from "./session.js";
 import { dailyCheckin } from "./checkin.js";
 
+function getSessionToken(request) {
+  const cookieHeader = request.headers.get("Cookie") || "";
+  const sessionCookie = cookieHeader
+    .split(";")
+    .map(item => item.trim())
+    .find(item => item.startsWith("session="));
+
+  return sessionCookie
+    ? sessionCookie.slice("session=".length)
+    : null;
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
 
-    // Database health check
+    // Health check
     if (url.pathname === "/api/health") {
       try {
         const result = await env.DB.prepare(
@@ -20,10 +32,8 @@ export default {
           database: "connected",
           users: result.total
         });
-
       } catch (error) {
         console.error("HEALTH_ERROR:", error);
-
         return Response.json(
           { error: "Database health check failed" },
           { status: 500 }
@@ -31,7 +41,7 @@ export default {
       }
     }
 
-    // Create wallet nonce
+    // Create nonce
     if (url.pathname === "/api/nonce") {
       if (request.method !== "POST") {
         return Response.json(
@@ -56,14 +66,9 @@ export default {
 
         const nonce = await createNonce(env, walletAddress);
 
-        return Response.json({
-          success: true,
-          nonce
-        });
-
+        return Response.json({ success: true, nonce });
       } catch (error) {
         console.error("NONCE_ERROR:", error);
-
         return Response.json(
           { error: "Nonce creation failed" },
           { status: 500 }
@@ -71,7 +76,7 @@ export default {
       }
     }
 
-    // Verify signature and create session
+    // Verify wallet and create session
     if (url.pathname === "/api/verify") {
       if (request.method !== "POST") {
         return Response.json(
@@ -92,10 +97,7 @@ export default {
 
         if (!result.success) {
           return Response.json(
-            {
-              success: false,
-              error: result.error
-            },
+            { success: false, error: result.error },
             { status: 401 }
           );
         }
@@ -120,23 +122,16 @@ export default {
             }
           }
         );
-
       } catch (error) {
         console.error("VERIFY_ERROR:", error);
-
         return Response.json(
-          {
-            error: "Verification request failed",
-            debug: error?.message || String(error),
-            secretExists: Boolean(env.SESSION_SECRET),
-            secretLength: env.SESSION_SECRET?.length ?? 0
-          },
+          { error: "Verification request failed" },
           { status: 500 }
         );
       }
     }
 
-    // Check authenticated session
+    // Get authenticated user and stats
     if (url.pathname === "/api/me") {
       if (request.method !== "GET") {
         return Response.json(
@@ -146,36 +141,44 @@ export default {
       }
 
       try {
-        const cookieHeader = request.headers.get("Cookie") || "";
+        const token = getSessionToken(request);
 
-        const sessionCookie = cookieHeader
-          .split(";")
-          .map(item => item.trim())
-          .find(item => item.startsWith("session="));
-
-        if (!sessionCookie) {
-          return Response.json({
-            authenticated: false
-          });
+        if (!token) {
+          return Response.json(
+            { authenticated: false },
+            { headers: { "Cache-Control": "no-store" } }
+          );
         }
 
-        const token = sessionCookie.slice("session=".length);
         const walletAddress = await verifySession(env, token);
 
         if (!walletAddress) {
-          return Response.json({
-            authenticated: false
-          });
+          return Response.json(
+            { authenticated: false },
+            { headers: { "Cache-Control": "no-store" } }
+          );
         }
+
+        const user = await env.DB.prepare(
+          `SELECT current_streak, best_streak,
+                  total_checkins, last_checkin
+           FROM users WHERE wallet_address = ?`
+        ).bind(walletAddress.toLowerCase()).first();
+
+        const today = new Date().toISOString().slice(0, 10);
 
         return Response.json({
           authenticated: true,
-          walletAddress
+          walletAddress,
+          currentStreak: user?.current_streak ?? 0,
+          bestStreak: user?.best_streak ?? 0,
+          totalCheckins: user?.total_checkins ?? 0,
+          checkedInToday: user?.last_checkin === today
+        }, {
+          headers: { "Cache-Control": "no-store" }
         });
-
       } catch (error) {
         console.error("SESSION_ERROR:", error);
-
         return Response.json(
           { error: "Session check failed" },
           { status: 500 }
@@ -193,21 +196,15 @@ export default {
       }
 
       try {
-        const cookieHeader = request.headers.get("Cookie") || "";
+        const token = getSessionToken(request);
 
-        const sessionCookie = cookieHeader
-          .split(";")
-          .map(item => item.trim())
-          .find(item => item.startsWith("session="));
-
-        if (!sessionCookie) {
+        if (!token) {
           return Response.json(
             { error: "Authentication required" },
             { status: 401 }
           );
         }
 
-        const token = sessionCookie.slice("session=".length);
         const walletAddress = await verifySession(env, token);
 
         if (!walletAddress) {
@@ -223,10 +220,8 @@ export default {
           status: result.success ? 200 : 409,
           headers: { "Cache-Control": "no-store" }
         });
-
       } catch (error) {
         console.error("CHECKIN_ERROR:", error);
-
         return Response.json(
           { error: "Check-in failed" },
           { status: 500 }
@@ -249,6 +244,7 @@ nav{display:flex;justify-content:space-between;align-items:center;margin-bottom:
 .logo{font-size:21px;font-weight:800;letter-spacing:1px}
 .logo span,h1 span{color:#5288ff}
 button{border:0;cursor:pointer;font-weight:700}
+button:disabled{opacity:.55;cursor:not-allowed}
 .connect{background:#2865e9;color:white;padding:13px 19px;border-radius:12px}
 .hero{text-align:center;margin-bottom:38px}
 .tag{color:#6e9aff;font-size:12px;letter-spacing:3px;font-weight:bold}
@@ -261,7 +257,6 @@ h1{font-size:48px;margin:17px 0}
 .days{font-size:58px;font-weight:800}
 .days small{font-size:17px;color:#aab4c5}
 .checkin{display:block;width:100%;padding:17px;border-radius:12px;background:#2865e9;color:white;font-size:16px;margin-top:25px}
-.checkin:disabled{opacity:.55;cursor:not-allowed}
 .stats{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
 .stat{background:#151e2e;border-radius:14px;padding:20px;text-align:center}
 .stat strong{display:block;font-size:25px;margin-bottom:8px}
@@ -287,16 +282,16 @@ h1{font-size:48px;margin:17px 0}
 <section class="panel streak">
 <div class="panel-title">YOUR CURRENT STREAK</div>
 <div class="flame">🔥</div>
-<div class="days">0 <small>days</small></div>
-<p class="subtitle">Connect your wallet to get started</p>
-<button class="checkin" disabled>Daily Check-in — Coming Soon</button>
+<div class="days"><span id="currentStreak">0</span> <small>days</small></div>
+<p class="subtitle" id="description">Connect your wallet to get started</p>
+<button class="checkin" id="checkin" disabled>Connect wallet first</button>
 <div class="status" id="status">Checking database...</div>
 </section>
 
 <section class="stats">
-<div class="stat"><strong>0</strong><span>Current Streak</span></div>
-<div class="stat"><strong>0</strong><span>Total Check-ins</span></div>
-<div class="stat"><strong>0</strong><span>Best Streak</span></div>
+<div class="stat"><strong id="statCurrent">0</strong><span>Current Streak</span></div>
+<div class="stat"><strong id="statTotal">0</strong><span>Total Check-ins</span></div>
+<div class="stat"><strong id="statBest">0</strong><span>Best Streak</span></div>
 </section>
 
 <section class="panel">
@@ -309,63 +304,214 @@ h1{font-size:48px;margin:17px 0}
 
 <script>
 const connectButton = document.getElementById("connect");
+const checkinButton = document.getElementById("checkin");
 const statusText = document.getElementById("status");
+const description = document.getElementById("description");
 
-fetch("/api/health")
-.then(r => r.json())
-.then(data => {
-  statusText.textContent = data.database === "connected"
-    ? "Database connected · " + data.users + " users"
-    : "Database connection failed";
-})
-.catch(() => {
-  statusText.textContent = "Could not reach database";
-});
+let authenticated = false;
+let busy = false;
+
+function showStats(data) {
+  document.getElementById("currentStreak").textContent = data.currentStreak;
+  document.getElementById("statCurrent").textContent = data.currentStreak;
+  document.getElementById("statTotal").textContent = data.totalCheckins;
+  document.getElementById("statBest").textContent = data.bestStreak;
+
+  if (data.checkedInToday) {
+    checkinButton.textContent = "✓ Checked in today";
+    checkinButton.disabled = true;
+    description.textContent = "Great job! Come back tomorrow.";
+  } else {
+    checkinButton.textContent = "Daily Check-in";
+    checkinButton.disabled = false;
+    description.textContent = "You're ready for today's check-in.";
+  }
+}
+
+async function loadSession() {
+  const response = await fetch("/api/me", {
+    credentials: "same-origin",
+    cache: "no-store"
+  });
+
+  const data = await response.json();
+
+  if (!data.authenticated) {
+    authenticated = false;
+    checkinButton.disabled = true;
+    checkinButton.textContent = "Connect wallet first";
+    description.textContent = "Connect your wallet to get started";
+    return false;
+  }
+
+  authenticated = true;
+
+  connectButton.textContent =
+    data.walletAddress.slice(0, 6) + "..." +
+    data.walletAddress.slice(-4);
+
+  showStats(data);
+  return true;
+}
+
+async function login() {
+  const provider = window.ethereum;
+
+  if (!provider) {
+    statusText.textContent = "Please install Rabby or MetaMask.";
+    return;
+  }
+
+  const accounts = await provider.request({
+    method: "eth_requestAccounts"
+  });
+
+  if (!accounts.length) {
+    throw new Error("No wallet account found");
+  }
+
+  const address = accounts[0];
+
+  const chainId = await provider.request({
+    method: "eth_chainId"
+  });
+
+  if (chainId !== "0x2105") {
+    await provider.request({
+      method: "wallet_switchEthereumChain",
+      params: [{ chainId: "0x2105" }]
+    });
+  }
+
+  statusText.textContent = "Requesting login message...";
+
+  const nonceResponse = await fetch("/api/nonce", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ walletAddress: address })
+  });
+
+  const nonceData = await nonceResponse.json();
+
+  if (!nonceResponse.ok || !nonceData.nonce) {
+    throw new Error(nonceData.error || "Could not get login nonce");
+  }
+
+  statusText.textContent = "Please sign the message in your wallet.";
+
+  const signature = await provider.request({
+    method: "personal_sign",
+    params: [nonceData.nonce, address]
+  });
+
+  const verifyResponse = await fetch("/api/verify", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      walletAddress: address,
+      nonce: nonceData.nonce,
+      signature
+    })
+  });
+
+  const verifyData = await verifyResponse.json();
+
+  if (!verifyResponse.ok || !verifyData.success) {
+    throw new Error(verifyData.error || "Wallet verification failed");
+  }
+
+  const loaded = await loadSession();
+
+  if (!loaded) {
+    throw new Error("Session could not be loaded");
+  }
+
+  statusText.textContent = "Wallet connected · Base Mainnet";
+}
 
 connectButton.addEventListener("click", async () => {
-  try {
-    const provider = window.ethereum;
+  if (busy) return;
 
-    if (!provider) {
-      statusText.textContent = "Please install Rabby or MetaMask.";
+  busy = true;
+  connectButton.disabled = true;
+
+  try {
+    await login();
+  } catch (error) {
+    console.error("LOGIN_ERROR:", error);
+    statusText.textContent = error.message || "Login failed.";
+  } finally {
+    busy = false;
+    connectButton.disabled = false;
+  }
+});
+
+checkinButton.addEventListener("click", async () => {
+  if (!authenticated || busy) return;
+
+  busy = true;
+  checkinButton.disabled = true;
+  statusText.textContent = "Submitting daily check-in...";
+
+  try {
+    const response = await fetch("/api/checkin", {
+      method: "POST",
+      credentials: "same-origin"
+    });
+
+    const result = await response.json();
+
+    if (response.status === 401) {
+      authenticated = false;
+      checkinButton.textContent = "Connect wallet first";
+      statusText.textContent = "Session expired. Please connect again.";
       return;
     }
 
-    const accounts = await provider.request({
-      method: "eth_requestAccounts"
-    });
-
-    if (!accounts.length) return;
-
-    const chainId = await provider.request({
-      method: "eth_chainId"
-    });
-
-    if (chainId !== "0x2105") {
-      await provider.request({
-        method: "wallet_switchEthereumChain",
-        params: [{ chainId: "0x2105" }]
-      });
+    if (!response.ok) {
+      throw new Error(result.error || "Check-in failed");
     }
 
-    const address = accounts[0];
+    statusText.textContent = "Daily check-in successful!";
 
-    connectButton.textContent =
-      address.slice(0, 6) + "..." + address.slice(-4);
-
-    statusText.textContent = "Wallet connected · Base Mainnet";
+    await loadSession();
 
   } catch (error) {
-    statusText.textContent = "Connection cancelled or failed.";
+    console.error("CHECKIN_ERROR:", error);
+    statusText.textContent = error.message || "Check-in failed.";
+    checkinButton.disabled = false;
+  } finally {
+    busy = false;
   }
 });
+
+async function initialize() {
+  try {
+    const healthResponse = await fetch("/api/health");
+    const health = await healthResponse.json();
+
+    statusText.textContent = health.database === "connected"
+      ? "Database connected · " + health.users + " users"
+      : "Database connection failed";
+
+    await loadSession();
+
+  } catch (error) {
+    console.error("INIT_ERROR:", error);
+    statusText.textContent = "Could not connect to the server.";
+  }
+}
+
+initialize();
 </script>
 </body>
 </html>`;
 
     return new Response(html, {
       headers: {
-        "Content-Type": "text/html;charset=UTF-8"
+        "Content-Type": "text/html;charset=UTF-8",
+        "Cache-Control": "no-store"
       }
     });
   }

@@ -8,58 +8,80 @@ export async function dailyCheckin(env, walletAddress) {
     .toISOString()
     .slice(0, 10);
 
-  const user = await env.DB.prepare(
-    "SELECT * FROM users WHERE wallet_address = ?"
-  ).bind(wallet).first();
+  try {
+    const updateUser = env.DB.prepare(
+      `INSERT INTO users (
+        wallet_address,
+        current_streak,
+        best_streak,
+        total_checkins,
+        last_checkin
+      )
+      VALUES (?, 1, 1, 1, ?)
 
-  if (!user) {
-    await env.DB.prepare(
-      `INSERT INTO users
-       (wallet_address, current_streak, best_streak, total_checkins, last_checkin)
-       VALUES (?, 1, 1, 1, ?)`
-    ).bind(wallet, today).run();
+      ON CONFLICT(wallet_address) DO UPDATE SET
+        current_streak = CASE
+          WHEN users.last_checkin = ?
+          THEN users.current_streak + 1
+          ELSE 1
+        END,
 
-  } else {
-    if (user.last_checkin === today) {
+        best_streak = MAX(
+          users.best_streak,
+          CASE
+            WHEN users.last_checkin = ?
+            THEN users.current_streak + 1
+            ELSE 1
+          END
+        ),
+
+        total_checkins = users.total_checkins + 1,
+        last_checkin = ?
+
+      WHERE users.last_checkin IS NULL
+         OR users.last_checkin != ?`
+    ).bind(
+      wallet,
+      today,
+      yesterday,
+      yesterday,
+      today,
+      today
+    );
+
+    const insertCheckin = env.DB.prepare(
+      `INSERT INTO checkins (wallet_address, checkin_date)
+       VALUES (?, ?)`
+    ).bind(wallet, today);
+
+    // Both operations execute atomically.
+    await env.DB.batch([
+      updateUser,
+      insertCheckin
+    ]);
+
+    return {
+      success: true,
+      message: "Daily check-in completed",
+      date: today
+    };
+
+  } catch (error) {
+    const existing = await env.DB.prepare(
+      `SELECT id FROM checkins
+       WHERE wallet_address = ?
+       AND checkin_date = ?`
+    ).bind(wallet, today).first();
+
+    if (existing) {
       return {
         success: false,
         error: "Already checked in today"
       };
     }
 
-    const newStreak =
-      user.last_checkin === yesterday
-        ? user.current_streak + 1
-        : 1;
+    console.error("DAILY_CHECKIN_ERROR:", error);
 
-    const bestStreak = Math.max(
-      user.best_streak,
-      newStreak
-    );
-
-    await env.DB.prepare(
-      `UPDATE users
-       SET current_streak = ?,
-           best_streak = ?,
-           total_checkins = total_checkins + 1,
-           last_checkin = ?
-       WHERE wallet_address = ?`
-    ).bind(
-      newStreak,
-      bestStreak,
-      today,
-      wallet
-    ).run();
+    throw error;
   }
-
-  await env.DB.prepare(
-    `INSERT INTO checkins (wallet_address, checkin_date)
-     VALUES (?, ?)`
-  ).bind(wallet, today).run();
-
-  return {
-    success: true,
-    message: "Daily check-in completed",
-    date: today
-  };
 }

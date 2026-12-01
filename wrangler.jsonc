@@ -1,5 +1,12 @@
 {
   "name": "base-streak-v2",
   "main": "src/index.js",
-  "compatibility_date": "2026-12-01"
+  "compatibility_date": "2026-12-01",
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "base-streak-v2-db",
+      "database_id": "46490e9e-50b8-492a-808f-d9738092d127"
+    }
+  ]
 }

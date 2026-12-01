@@ -61,12 +61,16 @@ export default {
           nonce
         });
       } catch (error) {
-        return Response.json(
-          { error: "Could not create nonce" },
-          { status: 500 }
-        );
-      }
-    }
+  console.error("VERIFY_ERROR:", error);
+
+  return Response.json(
+    {
+      error: "Verification request failed",
+      debug: error?.message || String(error)
+    },
+    { status: 500 }
+  );
+}
 
     // Verify signature and create session
     if (url.pathname === "/api/verify") {

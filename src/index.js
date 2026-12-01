@@ -1,16 +1,129 @@
+
 export default {
   async fetch(request, env) {
-    return new Response(
-      JSON.stringify({
-        name: "BASE STREAK",
-        status: "online",
-        message: "Welcome to Base Streak!"
-      }),
-      {
-        headers: {
-          "Content-Type": "application/json"
-        }
+    const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Base Streak</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#080b12;color:#f5f7fb;font-family:Arial,sans-serif}
+.container{max-width:900px;margin:auto;padding:28px 20px}
+nav{display:flex;justify-content:space-between;align-items:center;margin-bottom:75px}
+.logo{font-size:21px;font-weight:800;letter-spacing:1px}
+.logo span{color:#3978f6}
+button{border:0;cursor:pointer;font-weight:700}
+.connect{background:#2865e9;color:white;padding:13px 19px;border-radius:12px}
+.hero{text-align:center;margin-bottom:38px}
+.tag{color:#6e9aff;font-size:12px;letter-spacing:3px;font-weight:bold}
+h1{font-size:48px;margin:17px 0}
+h1 span{color:#5288ff}
+.subtitle{color:#929bad;line-height:1.7}
+.panel{background:#111827;border:1px solid #202b40;border-radius:20px;padding:27px;margin:20px 0}
+.panel-title{color:#9ba8bd;font-size:13px;letter-spacing:1px}
+.streak{text-align:center;padding:35px 20px}
+.flame{font-size:48px;margin:15px}
+.days{font-size:58px;font-weight:800}
+.days small{font-size:17px;color:#aab4c5}
+.checkin{display:block;width:100%;padding:17px;border-radius:12px;background:#2865e9;color:white;font-size:16px;margin-top:25px}
+.checkin:disabled{opacity:.55;cursor:not-allowed}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+.stat{background:#151e2e;border-radius:14px;padding:20px;text-align:center}
+.stat strong{display:block;font-size:25px;margin-bottom:8px}
+.stat span{font-size:12px;color:#9ba8bd}
+.note{text-align:center;color:#68758a;font-size:12px;margin-top:30px}
+.status{color:#aab4c5;font-size:13px;margin-top:12px;min-height:18px}
+@media(max-width:600px){h1{font-size:36px}.stats{gap:8px}.stat{padding:14px 5px}.stat strong{font-size:21px}nav{margin-bottom:55px}}
+</style>
+</head>
+<body>
+<div class="container">
+<nav>
+<div class="logo">BASE <span>STREAK</span></div>
+<button class="connect" id="connect">Connect Wallet</button>
+</nav>
+
+<section class="hero">
+<div class="tag">BASE COMMUNITY CHALLENGE</div>
+<h1>Show up <span>daily.</span></h1>
+<p class="subtitle">Build your streak. Stay consistent.<br>Be part of the Base community.</p>
+</section>
+
+<section class="panel streak">
+<div class="panel-title">YOUR CURRENT STREAK</div>
+<div class="flame">🔥</div>
+<div class="days">0 <small>days</small></div>
+<p class="subtitle">Connect your wallet to get started</p>
+<button class="checkin" disabled>Daily Check-in — Coming Soon</button>
+<div class="status" id="status">Wallet not connected</div>
+</section>
+
+<section class="stats">
+<div class="stat"><strong>0</strong><span>Current Streak</span></div>
+<div class="stat"><strong>0</strong><span>Total Check-ins</span></div>
+<div class="stat"><strong>0</strong><span>Best Streak</span></div>
+</section>
+
+<section class="panel">
+<div class="panel-title">🏆 COMMUNITY LEADERBOARD</div>
+<p class="subtitle">Leaderboard is coming soon. Start building your streak!</p>
+</section>
+
+<p class="note">Built for the Base community · Base Mainnet</p>
+</div>
+
+<script>
+const connectButton = document.getElementById("connect");
+const statusText = document.getElementById("status");
+
+connectButton.addEventListener("click", async () => {
+  try {
+    const provider = window.ethereum;
+    if (!provider) {
+      statusText.textContent = "Please install Rabby or MetaMask.";
+      return;
+    }
+
+    const accounts = await provider.request({
+      method: "eth_requestAccounts"
+    });
+
+    if (!accounts.length) return;
+
+    const chainId = await provider.request({
+      method: "eth_chainId"
+    });
+
+    if (chainId !== "0x2105") {
+      try {
+        await provider.request({
+          method: "wallet_switchEthereumChain",
+          params: [{ chainId: "0x2105" }]
+        });
+      } catch (switchError) {
+        statusText.textContent = "Please switch to Base Mainnet.";
+        return;
       }
-    );
+    }
+
+    const address = accounts[0];
+    connectButton.textContent =
+      address.slice(0, 6) + "..." + address.slice(-4);
+    statusText.textContent = "Connected to Base Mainnet";
+  } catch (error) {
+    statusText.textContent = "Connection cancelled or failed.";
+  }
+});
+</script>
+</body>
+</html>`;
+
+    return new Response(html, {
+      headers: {
+        "Content-Type": "text/html;charset=UTF-8"
+      }
+    });
   }
 };

@@ -2,6 +2,7 @@
 import { createNonce } from "./nonce.js";
 import { verifyWallet } from "./verify.js";
 import { createSession, verifySession } from "./session.js";
+import { dailyCheckin } from "./checkin.js";
 
 export default {
   async fetch(request, env) {
@@ -21,18 +22,15 @@ export default {
         });
 
       } catch (error) {
-  console.error("VERIFY_ERROR:", error);
+        console.error("HEALTH_ERROR:", error);
 
-  return Response.json(
-    {
-      error: "Verification request failed",
-      debug: error?.message || String(error),
-      secretExists: Boolean(env.SESSION_SECRET),
-      secretLength: env.SESSION_SECRET?.length ?? 0
-    },
-    { status: 500 }
-  );
-}
+        return Response.json(
+          { error: "Database health check failed" },
+          { status: 500 }
+        );
+      }
+    }
+
     // Create wallet nonce
     if (url.pathname === "/api/nonce") {
       if (request.method !== "POST") {
@@ -129,14 +127,16 @@ export default {
         return Response.json(
           {
             error: "Verification request failed",
-            debug: error?.message || String(error)
+            debug: error?.message || String(error),
+            secretExists: Boolean(env.SESSION_SECRET),
+            secretLength: env.SESSION_SECRET?.length ?? 0
           },
           { status: 500 }
         );
       }
     }
 
-    // Check current authenticated session
+    // Check authenticated session
     if (url.pathname === "/api/me") {
       if (request.method !== "GET") {
         return Response.json(
@@ -160,7 +160,6 @@ export default {
         }
 
         const token = sessionCookie.slice("session=".length);
-
         const walletAddress = await verifySession(env, token);
 
         if (!walletAddress) {
@@ -179,6 +178,57 @@ export default {
 
         return Response.json(
           { error: "Session check failed" },
+          { status: 500 }
+        );
+      }
+    }
+
+    // Daily Check-in
+    if (url.pathname === "/api/checkin") {
+      if (request.method !== "POST") {
+        return Response.json(
+          { error: "Method not allowed" },
+          { status: 405 }
+        );
+      }
+
+      try {
+        const cookieHeader = request.headers.get("Cookie") || "";
+
+        const sessionCookie = cookieHeader
+          .split(";")
+          .map(item => item.trim())
+          .find(item => item.startsWith("session="));
+
+        if (!sessionCookie) {
+          return Response.json(
+            { error: "Authentication required" },
+            { status: 401 }
+          );
+        }
+
+        const token = sessionCookie.slice("session=".length);
+        const walletAddress = await verifySession(env, token);
+
+        if (!walletAddress) {
+          return Response.json(
+            { error: "Invalid or expired session" },
+            { status: 401 }
+          );
+        }
+
+        const result = await dailyCheckin(env, walletAddress);
+
+        return Response.json(result, {
+          status: result.success ? 200 : 409,
+          headers: { "Cache-Control": "no-store" }
+        });
+
+      } catch (error) {
+        console.error("CHECKIN_ERROR:", error);
+
+        return Response.json(
+          { error: "Check-in failed" },
           { status: 500 }
         );
       }

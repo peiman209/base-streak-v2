@@ -1,8 +1,11 @@
 
+import { createNonce } from "./nonce.js";
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
 
+    // Database health check
     if (url.pathname === "/api/health") {
       try {
         const result = await env.DB.prepare(
@@ -20,6 +23,43 @@ export default {
           database: "disconnected",
           message: error.message
         }, { status: 500 });
+      }
+    }
+
+    // Create wallet nonce
+    if (url.pathname === "/api/nonce") {
+      if (request.method !== "POST") {
+        return Response.json(
+          { error: "Method not allowed" },
+          { status: 405 }
+        );
+      }
+
+      try {
+        const body = await request.json();
+        const walletAddress = body.walletAddress;
+
+        if (
+          typeof walletAddress !== "string" ||
+          !/^0x[a-fA-F0-9]{40}$/.test(walletAddress)
+        ) {
+          return Response.json(
+            { error: "Invalid wallet address" },
+            { status: 400 }
+          );
+        }
+
+        const nonce = await createNonce(env, walletAddress);
+
+        return Response.json({
+          success: true,
+          nonce
+        });
+      } catch (error) {
+        return Response.json(
+          { error: "Could not create nonce" },
+          { status: 500 }
+        );
       }
     }
 
@@ -109,18 +149,31 @@ connectButton.addEventListener("click", async () => {
       statusText.textContent = "Please install Rabby or MetaMask.";
       return;
     }
-    const accounts = await provider.request({method:"eth_requestAccounts"});
+
+    const accounts = await provider.request({
+      method: "eth_requestAccounts"
+    });
+
     if (!accounts.length) return;
-    const chainId = await provider.request({method:"eth_chainId"});
+
+    const chainId = await provider.request({
+      method: "eth_chainId"
+    });
+
     if (chainId !== "0x2105") {
       await provider.request({
-        method:"wallet_switchEthereumChain",
-        params:[{chainId:"0x2105"}]
+        method: "wallet_switchEthereumChain",
+        params: [{ chainId: "0x2105" }]
       });
     }
+
     const address = accounts[0];
-    connectButton.textContent = address.slice(0,6)+"..."+address.slice(-4);
+
+    connectButton.textContent =
+      address.slice(0, 6) + "..." + address.slice(-4);
+
     statusText.textContent = "Wallet connected · Base Mainnet";
+
   } catch (error) {
     statusText.textContent = "Connection cancelled or failed.";
   }
@@ -130,7 +183,9 @@ connectButton.addEventListener("click", async () => {
 </html>`;
 
     return new Response(html, {
-      headers: { "Content-Type": "text/html;charset=UTF-8" }
+      headers: {
+        "Content-Type": "text/html;charset=UTF-8"
+      }
     });
   }
 };

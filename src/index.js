@@ -1,5 +1,6 @@
 
 import { createNonce } from "./nonce.js";
+import { verifyWallet } from "./verify.js";
 
 export default {
   async fetch(request, env) {
@@ -63,6 +64,50 @@ export default {
       }
     }
 
+    // Verify wallet signature
+    if (url.pathname === "/api/verify") {
+      if (request.method !== "POST") {
+        return Response.json(
+          { error: "Method not allowed" },
+          { status: 405 }
+        );
+      }
+
+      try {
+        const body = await request.json();
+
+        const result = await verifyWallet(
+          env,
+          body.walletAddress,
+          body.nonce,
+          body.signature
+        );
+
+        if (!result.success) {
+          return Response.json(
+            {
+              success: false,
+              error: result.error
+            },
+            { status: 401 }
+          );
+        }
+
+        return Response.json({
+          success: true,
+          authenticated: true,
+          walletAddress: body.walletAddress.toLowerCase()
+        });
+
+      } catch (error) {
+        return Response.json(
+          { error: "Verification request failed" },
+          { status: 500 }
+        );
+      }
+    }
+
+    // Main website
     const html = `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -145,6 +190,7 @@ fetch("/api/health")
 connectButton.addEventListener("click", async () => {
   try {
     const provider = window.ethereum;
+
     if (!provider) {
       statusText.textContent = "Please install Rabby or MetaMask.";
       return;

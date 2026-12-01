@@ -19,14 +19,17 @@ export default {
           database: "connected",
           users: result.total
         });
-      } catch (error) {
-        return Response.json({
-          status: "error",
-          database: "disconnected",
-          message: error.message
-        }, { status: 500 });
-      }
-    }
+      catch (error) {
+  console.error("VERIFY_ERROR:", error);
+
+  return Response.json(
+    {
+      error: "Verification request failed",
+      debug: error.message
+    },
+    { status: 500 }
+  );
+}
 
     // Create wallet nonce
     if (url.pathname === "/api/nonce") {

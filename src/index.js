@@ -6,6 +6,7 @@ import { dailyCheckin } from "./checkin.js";
 
 function getSessionToken(request) {
   const cookieHeader = request.headers.get("Cookie") || "";
+
   const sessionCookie = cookieHeader
     .split(";")
     .map(item => item.trim())
@@ -34,6 +35,7 @@ export default {
         });
       } catch (error) {
         console.error("HEALTH_ERROR:", error);
+
         return Response.json(
           { error: "Database health check failed" },
           { status: 500 }
@@ -41,7 +43,7 @@ export default {
       }
     }
 
-    // Create nonce
+    // Create wallet nonce
     if (url.pathname === "/api/nonce") {
       if (request.method !== "POST") {
         return Response.json(
@@ -66,9 +68,13 @@ export default {
 
         const nonce = await createNonce(env, walletAddress);
 
-        return Response.json({ success: true, nonce });
+        return Response.json({
+          success: true,
+          nonce
+        });
       } catch (error) {
         console.error("NONCE_ERROR:", error);
+
         return Response.json(
           { error: "Nonce creation failed" },
           { status: 500 }
@@ -97,7 +103,10 @@ export default {
 
         if (!result.success) {
           return Response.json(
-            { success: false, error: result.error },
+            {
+              success: false,
+              error: result.error
+            },
             { status: 401 }
           );
         }
@@ -124,6 +133,7 @@ export default {
         );
       } catch (error) {
         console.error("VERIFY_ERROR:", error);
+
         return Response.json(
           { error: "Verification request failed" },
           { status: 500 }
@@ -131,7 +141,7 @@ export default {
       }
     }
 
-    // Get authenticated user and stats
+    // Get authenticated user and statistics
     if (url.pathname === "/api/me") {
       if (request.method !== "GET") {
         return Response.json(
@@ -144,25 +154,24 @@ export default {
         const token = getSessionToken(request);
 
         if (!token) {
-          return Response.json(
-            { authenticated: false },
-            { headers: { "Cache-Control": "no-store" } }
-          );
+          return Response.json({
+            authenticated: false
+          });
         }
 
         const walletAddress = await verifySession(env, token);
 
         if (!walletAddress) {
-          return Response.json(
-            { authenticated: false },
-            { headers: { "Cache-Control": "no-store" } }
-          );
+          return Response.json({
+            authenticated: false
+          });
         }
 
         const user = await env.DB.prepare(
           `SELECT current_streak, best_streak,
                   total_checkins, last_checkin
-           FROM users WHERE wallet_address = ?`
+           FROM users
+           WHERE wallet_address = ?`
         ).bind(walletAddress.toLowerCase()).first();
 
         const today = new Date().toISOString().slice(0, 10);
@@ -179,6 +188,7 @@ export default {
         });
       } catch (error) {
         console.error("SESSION_ERROR:", error);
+
         return Response.json(
           { error: "Session check failed" },
           { status: 500 }
@@ -222,8 +232,85 @@ export default {
         });
       } catch (error) {
         console.error("CHECKIN_ERROR:", error);
+
         return Response.json(
           { error: "Check-in failed" },
+          { status: 500 }
+        );
+      }
+    }
+
+    // Public Leaderboard API
+    if (url.pathname === "/api/leaderboard") {
+      if (request.method !== "GET") {
+        return Response.json(
+          { error: "Method not allowed" },
+          { status: 405 }
+        );
+      }
+
+      try {
+        const result = await env.DB.prepare(`
+          SELECT
+            wallet_address,
+            current_streak,
+            best_streak,
+            total_checkins,
+            ROW_NUMBER() OVER (
+              ORDER BY
+                best_streak DESC,
+                total_checkins DESC,
+                wallet_address ASC
+            ) AS rank
+          FROM users
+          ORDER BY
+            best_streak DESC,
+            total_checkins DESC,
+            wallet_address ASC
+          LIMIT 20
+        `).all();
+
+        let myRank = null;
+
+        const token = getSessionToken(request);
+
+        if (token) {
+          const wallet = await verifySession(env, token);
+
+          if (wallet) {
+            const mine = await env.DB.prepare(`
+              SELECT rank
+              FROM (
+                SELECT
+                  wallet_address,
+                  ROW_NUMBER() OVER (
+                    ORDER BY
+                      best_streak DESC,
+                      total_checkins DESC,
+                      wallet_address ASC
+                  ) AS rank
+                FROM users
+              )
+              WHERE wallet_address = ?
+            `).bind(wallet.toLowerCase()).first();
+
+            myRank = mine?.rank ?? null;
+          }
+        }
+
+        return Response.json({
+          success: true,
+          leaderboard: result.results,
+          myRank
+        }, {
+          headers: { "Cache-Control": "no-store" }
+        });
+
+      } catch (error) {
+        console.error("LEADERBOARD_ERROR:", error);
+
+        return Response.json(
+          { error: "Could not load leaderboard" },
           { status: 500 }
         );
       }
@@ -235,71 +322,316 @@ export default {
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
 <title>Base Streak</title>
+
 <style>
 *{box-sizing:border-box}
-body{margin:0;background:#080b12;color:#f5f7fb;font-family:Arial,sans-serif}
-.container{max-width:900px;margin:auto;padding:28px 20px}
-nav{display:flex;justify-content:space-between;align-items:center;margin-bottom:75px}
-.logo{font-size:21px;font-weight:800;letter-spacing:1px}
-.logo span,h1 span{color:#5288ff}
-button{border:0;cursor:pointer;font-weight:700}
-button:disabled{opacity:.55;cursor:not-allowed}
-.connect{background:#2865e9;color:white;padding:13px 19px;border-radius:12px}
-.hero{text-align:center;margin-bottom:38px}
-.tag{color:#6e9aff;font-size:12px;letter-spacing:3px;font-weight:bold}
-h1{font-size:48px;margin:17px 0}
-.subtitle{color:#929bad;line-height:1.7}
-.panel{background:#111827;border:1px solid #202b40;border-radius:20px;padding:27px;margin:20px 0}
-.panel-title{color:#9ba8bd;font-size:13px;letter-spacing:1px}
-.streak{text-align:center;padding:35px 20px}
-.flame{font-size:48px;margin:15px}
-.days{font-size:58px;font-weight:800}
-.days small{font-size:17px;color:#aab4c5}
-.checkin{display:block;width:100%;padding:17px;border-radius:12px;background:#2865e9;color:white;font-size:16px;margin-top:25px}
-.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
-.stat{background:#151e2e;border-radius:14px;padding:20px;text-align:center}
-.stat strong{display:block;font-size:25px;margin-bottom:8px}
-.stat span{font-size:12px;color:#9ba8bd}
-.note{text-align:center;color:#68758a;font-size:12px;margin-top:30px}
-.status{color:#aab4c5;font-size:13px;margin-top:12px;min-height:18px}
-@media(max-width:600px){h1{font-size:36px}.stats{gap:8px}.stat{padding:14px 5px}nav{margin-bottom:55px}}
+
+body{
+  margin:0;
+  background:#080b12;
+  color:#f5f7fb;
+  font-family:Arial,sans-serif
+}
+
+.container{
+  max-width:900px;
+  margin:auto;
+  padding:28px 20px
+}
+
+nav{
+  display:flex;
+  justify-content:space-between;
+  align-items:center;
+  margin-bottom:75px
+}
+
+.logo{
+  font-size:21px;
+  font-weight:800;
+  letter-spacing:1px
+}
+
+.logo span,h1 span{
+  color:#5288ff
+}
+
+button{
+  border:0;
+  cursor:pointer;
+  font-weight:700
+}
+
+button:disabled{
+  opacity:.55;
+  cursor:not-allowed
+}
+
+.connect{
+  background:#2865e9;
+  color:white;
+  padding:13px 19px;
+  border-radius:12px
+}
+
+.hero{
+  text-align:center;
+  margin-bottom:38px
+}
+
+.tag{
+  color:#6e9aff;
+  font-size:12px;
+  letter-spacing:3px;
+  font-weight:bold
+}
+
+h1{
+  font-size:48px;
+  margin:17px 0
+}
+
+.subtitle{
+  color:#929bad;
+  line-height:1.7
+}
+
+.panel{
+  background:#111827;
+  border:1px solid #202b40;
+  border-radius:20px;
+  padding:27px;
+  margin:20px 0
+}
+
+.panel-title{
+  color:#9ba8bd;
+  font-size:13px;
+  letter-spacing:1px
+}
+
+.streak{
+  text-align:center;
+  padding:35px 20px
+}
+
+.flame{
+  font-size:48px;
+  margin:15px
+}
+
+.days{
+  font-size:58px;
+  font-weight:800
+}
+
+.days small{
+  font-size:17px;
+  color:#aab4c5
+}
+
+.checkin{
+  display:block;
+  width:100%;
+  padding:17px;
+  border-radius:12px;
+  background:#2865e9;
+  color:white;
+  font-size:16px;
+  margin-top:25px
+}
+
+.stats{
+  display:grid;
+  grid-template-columns:repeat(3,1fr);
+  gap:14px
+}
+
+.stat{
+  background:#151e2e;
+  border-radius:14px;
+  padding:20px;
+  text-align:center
+}
+
+.stat strong{
+  display:block;
+  font-size:25px;
+  margin-bottom:8px
+}
+
+.stat span{
+  font-size:12px;
+  color:#9ba8bd
+}
+
+.note{
+  text-align:center;
+  color:#68758a;
+  font-size:12px;
+  margin-top:30px
+}
+
+.status{
+  color:#aab4c5;
+  font-size:13px;
+  margin-top:12px;
+  min-height:18px
+}
+
+.rank-box{
+  background:#151e2e;
+  padding:14px;
+  border-radius:12px;
+  margin-top:18px;
+  color:#9ba8bd;
+  font-size:13px;
+  text-align:center
+}
+
+.table-wrap{
+  overflow-x:auto;
+  margin-top:18px
+}
+
+table{
+  width:100%;
+  border-collapse:collapse;
+  min-width:440px
+}
+
+th,td{
+  padding:15px 10px;
+  text-align:left;
+  border-bottom:1px solid #263248;
+  font-size:13px
+}
+
+th{
+  color:#8796ad;
+  font-size:11px;
+  letter-spacing:1px
+}
+
+td{
+  color:#e4eaf5
+}
+
+.wallet{
+  color:#83aaff;
+  font-family:monospace
+}
+
+.empty{
+  text-align:center;
+  color:#8796ad;
+  padding:25px
+}
+
+@media(max-width:600px){
+  h1{font-size:36px}
+  .stats{gap:8px}
+  .stat{padding:14px 5px}
+  nav{margin-bottom:55px}
+}
 </style>
 </head>
+
 <body>
 <div class="container">
+
 <nav>
-<div class="logo">BASE <span>STREAK</span></div>
-<button class="connect" id="connect">Connect Wallet</button>
+  <div class="logo">BASE <span>STREAK</span></div>
+  <button class="connect" id="connect">Connect Wallet</button>
 </nav>
 
 <section class="hero">
-<div class="tag">BASE COMMUNITY CHALLENGE</div>
-<h1>Show up <span>daily.</span></h1>
-<p class="subtitle">Build your streak. Stay consistent.<br>Be part of the Base community.</p>
+  <div class="tag">BASE COMMUNITY CHALLENGE</div>
+  <h1>Show up <span>daily.</span></h1>
+  <p class="subtitle">
+    Build your streak. Stay consistent.<br>
+    Be part of the Base community.
+  </p>
 </section>
 
 <section class="panel streak">
-<div class="panel-title">YOUR CURRENT STREAK</div>
-<div class="flame">🔥</div>
-<div class="days"><span id="currentStreak">0</span> <small>days</small></div>
-<p class="subtitle" id="description">Connect your wallet to get started</p>
-<button class="checkin" id="checkin" disabled>Connect wallet first</button>
-<div class="status" id="status">Checking database...</div>
+  <div class="panel-title">YOUR CURRENT STREAK</div>
+  <div class="flame">🔥</div>
+
+  <div class="days">
+    <span id="currentStreak">0</span>
+    <small>days</small>
+  </div>
+
+  <p class="subtitle" id="description">
+    Connect your wallet to get started
+  </p>
+
+  <button class="checkin" id="checkin" disabled>
+    Connect wallet first
+  </button>
+
+  <div class="status" id="status">
+    Checking database...
+  </div>
 </section>
 
 <section class="stats">
-<div class="stat"><strong id="statCurrent">0</strong><span>Current Streak</span></div>
-<div class="stat"><strong id="statTotal">0</strong><span>Total Check-ins</span></div>
-<div class="stat"><strong id="statBest">0</strong><span>Best Streak</span></div>
+  <div class="stat">
+    <strong id="statCurrent">0</strong>
+    <span>Current Streak</span>
+  </div>
+
+  <div class="stat">
+    <strong id="statTotal">0</strong>
+    <span>Total Check-ins</span>
+  </div>
+
+  <div class="stat">
+    <strong id="statBest">0</strong>
+    <span>Best Streak</span>
+  </div>
 </section>
 
 <section class="panel">
-<div class="panel-title">🏆 COMMUNITY LEADERBOARD</div>
-<p class="subtitle">Leaderboard is coming soon. Start building your streak!</p>
+  <div class="panel-title">🏆 COMMUNITY LEADERBOARD</div>
+
+  <div class="rank-box" id="myRank">
+    Connect your wallet to see your rank.
+  </div>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>RANK</th>
+          <th>WALLET</th>
+          <th>BEST STREAK</th>
+          <th>CHECK-INS</th>
+        </tr>
+      </thead>
+
+      <tbody id="leaderboardBody">
+        <tr>
+          <td colspan="4" class="empty">
+            Loading leaderboard...
+          </td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <p class="subtitle" id="leaderboardStatus">
+    Ranking is based on Best Streak.
+  </p>
 </section>
 
-<p class="note">Built for the Base community · Base Mainnet</p>
+<p class="note">
+  Built for the Base community · Base Mainnet
+</p>
+
 </div>
 
 <script>
@@ -312,10 +644,17 @@ let authenticated = false;
 let busy = false;
 
 function showStats(data) {
-  document.getElementById("currentStreak").textContent = data.currentStreak;
-  document.getElementById("statCurrent").textContent = data.currentStreak;
-  document.getElementById("statTotal").textContent = data.totalCheckins;
-  document.getElementById("statBest").textContent = data.bestStreak;
+  document.getElementById("currentStreak").textContent =
+    data.currentStreak;
+
+  document.getElementById("statCurrent").textContent =
+    data.currentStreak;
+
+  document.getElementById("statTotal").textContent =
+    data.totalCheckins;
+
+  document.getElementById("statBest").textContent =
+    data.bestStreak;
 
   if (data.checkedInToday) {
     checkinButton.textContent = "✓ Checked in today";
@@ -324,7 +663,8 @@ function showStats(data) {
   } else {
     checkinButton.textContent = "Daily Check-in";
     checkinButton.disabled = false;
-    description.textContent = "You're ready for today's check-in.";
+    description.textContent =
+      "You're ready for today's check-in.";
   }
 }
 
@@ -340,17 +680,21 @@ async function loadSession() {
     authenticated = false;
     checkinButton.disabled = true;
     checkinButton.textContent = "Connect wallet first";
-    description.textContent = "Connect your wallet to get started";
+    description.textContent =
+      "Connect your wallet to get started";
+
     return false;
   }
 
   authenticated = true;
 
   connectButton.textContent =
-    data.walletAddress.slice(0, 6) + "..." +
+    data.walletAddress.slice(0, 6) +
+    "..." +
     data.walletAddress.slice(-4);
 
   showStats(data);
+
   return true;
 }
 
@@ -358,8 +702,7 @@ async function login() {
   const provider = window.ethereum;
 
   if (!provider) {
-    statusText.textContent = "Please install Rabby or MetaMask.";
-    return;
+    throw new Error("Please install Rabby or MetaMask.");
   }
 
   const accounts = await provider.request({
@@ -387,17 +730,24 @@ async function login() {
 
   const nonceResponse = await fetch("/api/nonce", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ walletAddress: address })
+    headers: {
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({
+      walletAddress: address
+    })
   });
 
   const nonceData = await nonceResponse.json();
 
   if (!nonceResponse.ok || !nonceData.nonce) {
-    throw new Error(nonceData.error || "Could not get login nonce");
+    throw new Error(
+      nonceData.error || "Could not get login nonce"
+    );
   }
 
-  statusText.textContent = "Please sign the message in your wallet.";
+  statusText.textContent =
+    "Please sign the message in your wallet.";
 
   const signature = await provider.request({
     method: "personal_sign",
@@ -407,7 +757,9 @@ async function login() {
   const verifyResponse = await fetch("/api/verify", {
     method: "POST",
     credentials: "same-origin",
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json"
+    },
     body: JSON.stringify({
       walletAddress: address,
       nonce: nonceData.nonce,
@@ -418,7 +770,9 @@ async function login() {
   const verifyData = await verifyResponse.json();
 
   if (!verifyResponse.ok || !verifyData.success) {
-    throw new Error(verifyData.error || "Wallet verification failed");
+    throw new Error(
+      verifyData.error || "Wallet verification failed"
+    );
   }
 
   const loaded = await loadSession();
@@ -427,7 +781,102 @@ async function login() {
     throw new Error("Session could not be loaded");
   }
 
-  statusText.textContent = "Wallet connected · Base Mainnet";
+  statusText.textContent =
+    "Wallet connected · Base Mainnet";
+
+  await loadLeaderboard();
+}
+
+async function loadLeaderboard() {
+  const body = document.getElementById("leaderboardBody");
+  const rankBox = document.getElementById("myRank");
+  const leaderboardStatus =
+    document.getElementById("leaderboardStatus");
+
+  try {
+    const response = await fetch("/api/leaderboard", {
+      credentials: "same-origin",
+      cache: "no-store"
+    });
+
+    const data = await response.json();
+
+    if (!response.ok || !data.success) {
+      throw new Error(
+        data.error || "Leaderboard request failed"
+      );
+    }
+
+    body.replaceChildren();
+
+    if (!data.leaderboard.length) {
+      const row = document.createElement("tr");
+      const cell = document.createElement("td");
+
+      cell.colSpan = 4;
+      cell.className = "empty";
+      cell.textContent = "No users yet. Be the first!";
+
+      row.appendChild(cell);
+      body.appendChild(row);
+    }
+
+    data.leaderboard.forEach(user => {
+      const row = document.createElement("tr");
+
+      const rankCell = document.createElement("td");
+      rankCell.textContent = "#" + user.rank;
+
+      const walletCell = document.createElement("td");
+      walletCell.className = "wallet";
+      walletCell.textContent =
+        user.wallet_address.slice(0, 6) +
+        "..." +
+        user.wallet_address.slice(-4);
+
+      const bestCell = document.createElement("td");
+      bestCell.textContent = user.best_streak;
+
+      const totalCell = document.createElement("td");
+      totalCell.textContent = user.total_checkins;
+
+      row.append(
+        rankCell,
+        walletCell,
+        bestCell,
+        totalCell
+      );
+
+      body.appendChild(row);
+    });
+
+    rankBox.textContent = data.myRank
+      ? "Your current rank: #" + data.myRank
+      : authenticated
+        ? "Your rank will appear after your first check-in."
+        : "Connect your wallet to see your rank.";
+
+    leaderboardStatus.textContent =
+      "Showing the top 20 users · Ranked by Best Streak.";
+
+  } catch (error) {
+    console.error("LEADERBOARD_ERROR:", error);
+
+    body.replaceChildren();
+
+    const row = document.createElement("tr");
+    const cell = document.createElement("td");
+
+    cell.colSpan = 4;
+    cell.className = "empty";
+    cell.textContent = "Could not load leaderboard.";
+
+    row.appendChild(cell);
+    body.appendChild(row);
+
+    leaderboardStatus.textContent =
+      "Please try again later.";
+  }
 }
 
 connectButton.addEventListener("click", async () => {
@@ -440,7 +889,8 @@ connectButton.addEventListener("click", async () => {
     await login();
   } catch (error) {
     console.error("LOGIN_ERROR:", error);
-    statusText.textContent = error.message || "Login failed.";
+    statusText.textContent =
+      error.message || "Login failed.";
   } finally {
     busy = false;
     connectButton.disabled = false;
@@ -452,7 +902,9 @@ checkinButton.addEventListener("click", async () => {
 
   busy = true;
   checkinButton.disabled = true;
-  statusText.textContent = "Submitting daily check-in...";
+
+  statusText.textContent =
+    "Submitting daily check-in...";
 
   try {
     const response = await fetch("/api/checkin", {
@@ -465,22 +917,31 @@ checkinButton.addEventListener("click", async () => {
     if (response.status === 401) {
       authenticated = false;
       checkinButton.textContent = "Connect wallet first";
-      statusText.textContent = "Session expired. Please connect again.";
+      statusText.textContent =
+        "Session expired. Please connect again.";
       return;
     }
 
     if (!response.ok) {
-      throw new Error(result.error || "Check-in failed");
+      throw new Error(
+        result.error || "Check-in failed"
+      );
     }
 
-    statusText.textContent = "Daily check-in successful!";
+    statusText.textContent =
+      "Daily check-in successful!";
 
     await loadSession();
+    await loadLeaderboard();
 
   } catch (error) {
     console.error("CHECKIN_ERROR:", error);
-    statusText.textContent = error.message || "Check-in failed.";
+
+    statusText.textContent =
+      error.message || "Check-in failed.";
+
     checkinButton.disabled = false;
+
   } finally {
     busy = false;
   }
@@ -491,20 +952,25 @@ async function initialize() {
     const healthResponse = await fetch("/api/health");
     const health = await healthResponse.json();
 
-    statusText.textContent = health.database === "connected"
-      ? "Database connected · " + health.users + " users"
-      : "Database connection failed";
+    statusText.textContent =
+      health.database === "connected"
+        ? "Database connected · " + health.users + " users"
+        : "Database connection failed";
 
     await loadSession();
+    await loadLeaderboard();
 
   } catch (error) {
     console.error("INIT_ERROR:", error);
-    statusText.textContent = "Could not connect to the server.";
+
+    statusText.textContent =
+      "Could not connect to the server.";
   }
 }
 
 initialize();
 </script>
+
 </body>
 </html>`;
 

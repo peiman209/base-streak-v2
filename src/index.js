@@ -19,17 +19,16 @@ export default {
           database: "connected",
           users: result.total
         });
-      catch (error) {
-  console.error("VERIFY_ERROR:", error);
 
-  return Response.json(
-    {
-      error: "Verification request failed",
-      debug: error.message
-    },
-    { status: 500 }
-  );
-}
+      } catch (error) {
+        console.error("HEALTH_ERROR:", error);
+
+        return Response.json(
+          { error: "Database health check failed" },
+          { status: 500 }
+        );
+      }
+    }
 
     // Create wallet nonce
     if (url.pathname === "/api/nonce") {
@@ -60,17 +59,16 @@ export default {
           success: true,
           nonce
         });
-      } catch (error) {
-  console.error("VERIFY_ERROR:", error);
 
-  return Response.json(
-    {
-      error: "Verification request failed",
-      debug: error?.message || String(error)
-    },
-    { status: 500 }
-  );
-}
+      } catch (error) {
+        console.error("NONCE_ERROR:", error);
+
+        return Response.json(
+          { error: "Nonce creation failed" },
+          { status: 500 }
+        );
+      }
+    }
 
     // Verify signature and create session
     if (url.pathname === "/api/verify") {
@@ -123,8 +121,13 @@ export default {
         );
 
       } catch (error) {
+        console.error("VERIFY_ERROR:", error);
+
         return Response.json(
-          { error: "Verification request failed" },
+          {
+            error: "Verification request failed",
+            debug: error?.message || String(error)
+          },
           { status: 500 }
         );
       }
@@ -169,6 +172,8 @@ export default {
         });
 
       } catch (error) {
+        console.error("SESSION_ERROR:", error);
+
         return Response.json(
           { error: "Session check failed" },
           { status: 500 }
@@ -219,11 +224,13 @@ h1{font-size:48px;margin:17px 0}
 <div class="logo">BASE <span>STREAK</span></div>
 <button class="connect" id="connect">Connect Wallet</button>
 </nav>
+
 <section class="hero">
 <div class="tag">BASE COMMUNITY CHALLENGE</div>
 <h1>Show up <span>daily.</span></h1>
 <p class="subtitle">Build your streak. Stay consistent.<br>Be part of the Base community.</p>
 </section>
+
 <section class="panel streak">
 <div class="panel-title">YOUR CURRENT STREAK</div>
 <div class="flame">🔥</div>
@@ -232,17 +239,21 @@ h1{font-size:48px;margin:17px 0}
 <button class="checkin" disabled>Daily Check-in — Coming Soon</button>
 <div class="status" id="status">Checking database...</div>
 </section>
+
 <section class="stats">
 <div class="stat"><strong>0</strong><span>Current Streak</span></div>
 <div class="stat"><strong>0</strong><span>Total Check-ins</span></div>
 <div class="stat"><strong>0</strong><span>Best Streak</span></div>
 </section>
+
 <section class="panel">
 <div class="panel-title">🏆 COMMUNITY LEADERBOARD</div>
 <p class="subtitle">Leaderboard is coming soon. Start building your streak!</p>
 </section>
+
 <p class="note">Built for the Base community · Base Mainnet</p>
 </div>
+
 <script>
 const connectButton = document.getElementById("connect");
 const statusText = document.getElementById("status");
@@ -254,7 +265,9 @@ fetch("/api/health")
     ? "Database connected · " + data.users + " users"
     : "Database connection failed";
 })
-.catch(() => statusText.textContent = "Could not reach database");
+.catch(() => {
+  statusText.textContent = "Could not reach database";
+});
 
 connectButton.addEventListener("click", async () => {
   try {

@@ -1,6 +1,7 @@
 
 import { createNonce } from "./nonce.js";
 import { verifyWallet } from "./verify.js";
+import { createSession, verifySession } from "./session.js";
 
 export default {
   async fetch(request, env) {
@@ -64,7 +65,7 @@ export default {
       }
     }
 
-    // Verify wallet signature
+    // Verify signature and create session
     if (url.pathname === "/api/verify") {
       if (request.method !== "POST") {
         return Response.json(
@@ -93,15 +94,76 @@ export default {
           );
         }
 
-        return Response.json({
-          success: true,
-          authenticated: true,
-          walletAddress: body.walletAddress.toLowerCase()
-        });
+        const token = await createSession(
+          env,
+          body.walletAddress.toLowerCase()
+        );
+
+        return Response.json(
+          {
+            success: true,
+            authenticated: true,
+            walletAddress: body.walletAddress.toLowerCase()
+          },
+          {
+            headers: {
+              "Set-Cookie":
+                "session=" + token +
+                "; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=604800",
+              "Cache-Control": "no-store"
+            }
+          }
+        );
 
       } catch (error) {
         return Response.json(
           { error: "Verification request failed" },
+          { status: 500 }
+        );
+      }
+    }
+
+    // Check current authenticated session
+    if (url.pathname === "/api/me") {
+      if (request.method !== "GET") {
+        return Response.json(
+          { error: "Method not allowed" },
+          { status: 405 }
+        );
+      }
+
+      try {
+        const cookieHeader = request.headers.get("Cookie") || "";
+
+        const sessionCookie = cookieHeader
+          .split(";")
+          .map(item => item.trim())
+          .find(item => item.startsWith("session="));
+
+        if (!sessionCookie) {
+          return Response.json({
+            authenticated: false
+          });
+        }
+
+        const token = sessionCookie.slice("session=".length);
+
+        const walletAddress = await verifySession(env, token);
+
+        if (!walletAddress) {
+          return Response.json({
+            authenticated: false
+          });
+        }
+
+        return Response.json({
+          authenticated: true,
+          walletAddress
+        });
+
+      } catch (error) {
+        return Response.json(
+          { error: "Session check failed" },
           { status: 500 }
         );
       }

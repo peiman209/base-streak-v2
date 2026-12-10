@@ -3,6 +3,13 @@
   "name": "base-streak-v2",
   "main": "src/index.js",
   "compatibility_date": "2026-12-01",
+  "observability": {
+    "enabled": true,
+    "logs": {
+      "head_sampling_rate": 1,
+      "invocation_logs": true
+    }
+  },
   "d1_databases": [
     {
       "binding": "DB",

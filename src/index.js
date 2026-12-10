@@ -1,10 +1,27 @@
-
 import { createNonce } from "./nonce.js";
 import { verifyWallet } from "./verify.js";
 import { createSession, verifySession } from "./session.js";
 import { dailyCheckin } from "./checkin.js";
 import { JsonRpcProvider, Contract } from "ethers";
 import { CONTRACT_ADDRESS, CONTRACT_ABI } from "./contract.js";
+
+function getBaseContract(env) {
+  if (!env.BASE_RPC_URL) {
+    throw new Error("BASE_RPC_URL is not configured");
+  }
+
+  const provider = new JsonRpcProvider(
+    env.BASE_RPC_URL,
+    8453
+  );
+
+  return new Contract(
+    CONTRACT_ADDRESS,
+    CONTRACT_ABI,
+    provider
+  );
+}
+
 function getSessionToken(request) {
   const cookieHeader = request.headers.get("Cookie") || "";
 

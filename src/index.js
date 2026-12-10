@@ -659,7 +659,7 @@ td{
 </p>
 
 </div>
-
+<script src="https://cdn.jsdelivr.net/npm/ethers@6.15.0/dist/ethers.umd.min.js"></script>
 <script>
 const connectButton = document.getElementById("connect");
 const checkinButton = document.getElementById("checkin");

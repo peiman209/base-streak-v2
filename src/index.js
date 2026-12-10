@@ -1,3 +1,4 @@
+import { verifyAndSyncCheckin } from "./onchain.js";
 import { createNonce } from "./nonce.js";
 import { verifyWallet } from "./verify.js";
 import { createSession, verifySession } from "./session.js";

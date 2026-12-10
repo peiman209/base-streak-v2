@@ -3,7 +3,8 @@ import { createNonce } from "./nonce.js";
 import { verifyWallet } from "./verify.js";
 import { createSession, verifySession } from "./session.js";
 import { dailyCheckin } from "./checkin.js";
-
+import { JsonRpcProvider, Contract } from "ethers";
+import { CONTRACT_ADDRESS, CONTRACT_ABI } from "./contract.js";
 function getSessionToken(request) {
   const cookieHeader = request.headers.get("Cookie") || "";
 

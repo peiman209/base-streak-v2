@@ -215,49 +215,56 @@ export default {
       }
     }
 
-    // Daily Check-in
-    if (url.pathname === "/api/checkin") {
-      if (request.method !== "POST") {
-        return Response.json(
-          { error: "Method not allowed" },
-          { status: 405 }
-        );
-      }
+   // On-chain Daily Check-in
+if (url.pathname === "/api/checkin") {
+  if (request.method !== "POST") {
+    return Response.json(
+      { error: "Method not allowed" },
+      { status: 405 }
+    );
+  }
 
-      try {
-        const token = getSessionToken(request);
+  try {
+    const token = getSessionToken(request);
 
-        if (!token) {
-          return Response.json(
-            { error: "Authentication required" },
-            { status: 401 }
-          );
-        }
-
-        const walletAddress = await verifySession(env, token);
-
-        if (!walletAddress) {
-          return Response.json(
-            { error: "Invalid or expired session" },
-            { status: 401 }
-          );
-        }
-
-        const result = await dailyCheckin(env, walletAddress);
-
-        return Response.json(result, {
-          status: result.success ? 200 : 409,
-          headers: { "Cache-Control": "no-store" }
-        });
-      } catch (error) {
-        console.error("CHECKIN_ERROR:", error);
-
-        return Response.json(
-          { error: "Check-in failed" },
-          { status: 500 }
-        );
-      }
+    if (!token) {
+      return Response.json(
+        { error: "Authentication required" },
+        { status: 401 }
+      );
     }
+
+    const walletAddress = await verifySession(env, token);
+
+    if (!walletAddress) {
+      return Response.json(
+        { error: "Invalid or expired session" },
+        { status: 401 }
+      );
+    }
+
+    const body = await request.json();
+
+    const result = await verifyAndSyncCheckin(
+      env,
+      walletAddress,
+      body.txHash
+    );
+
+    return Response.json(result, {
+      status: 200,
+      headers: { "Cache-Control": "no-store" }
+    });
+
+  } catch (error) {
+    console.error("CHECKIN_ERROR:", error);
+
+    return Response.json(
+      { error: error.message || "Check-in failed" },
+      { status: 400 }
+    );
+  }
+}
 
     // Public Leaderboard API
     if (url.pathname === "/api/leaderboard") {

@@ -1,7 +1,13 @@
-import { verifyAndSyncCheckin } from "./onchain.js";
+
+import {
+  verifyAndSyncCheckin,
+  retryPendingCheckins
+} from "./onchain.js";
+
 import { createNonce } from "./nonce.js";
 import { verifyWallet } from "./verify.js";
 import { createSession, verifySession } from "./session.js";
+
 function getSessionToken(request) {
   const cookieHeader = request.headers.get("Cookie") || "";
 
@@ -12,6 +18,20 @@ function getSessionToken(request) {
 
   return sessionCookie
     ? sessionCookie.slice("session=".length)
+    : null;
+}
+
+async function getAuthenticatedWallet(request, env) {
+  const token = getSessionToken(request);
+
+  if (!token) {
+    return null;
+  }
+
+  const walletAddress = await verifySession(env, token);
+
+  return walletAddress
+    ? walletAddress.toLowerCase()
     : null;
 }
 
@@ -149,15 +169,10 @@ export default {
       }
 
       try {
-        const token = getSessionToken(request);
-
-        if (!token) {
-          return Response.json({
-            authenticated: false
-          });
-        }
-
-        const walletAddress = await verifySession(env, token);
+        const walletAddress = await getAuthenticatedWallet(
+          request,
+          env
+        );
 
         if (!walletAddress) {
           return Response.json({
@@ -170,7 +185,7 @@ export default {
                   total_checkins, last_checkin
            FROM users
            WHERE wallet_address = ?`
-        ).bind(walletAddress.toLowerCase()).first();
+        ).bind(walletAddress).first();
 
         const today = new Date().toISOString().slice(0, 10);
 
@@ -204,20 +219,14 @@ export default {
       }
 
       try {
-        const token = getSessionToken(request);
-
-        if (!token) {
-          return Response.json(
-            { error: "Authentication required" },
-            { status: 401 }
-          );
-        }
-
-        const walletAddress = await verifySession(env, token);
+        const walletAddress = await getAuthenticatedWallet(
+          request,
+          env
+        );
 
         if (!walletAddress) {
           return Response.json(
-            { error: "Invalid or expired session" },
+            { error: "Authentication required or session expired" },
             { status: 401 }
           );
         }
@@ -246,7 +255,54 @@ export default {
 
         return Response.json(
           { error: error.message || "Check-in verification failed" },
-          { status: 400, headers: { "Cache-Control": "no-store" } }
+          {
+            status: 400,
+            headers: { "Cache-Control": "no-store" }
+          }
+        );
+      }
+    }
+
+    // Retry pending check-ins belonging only to the authenticated wallet
+    if (url.pathname === "/api/retry-pending") {
+      if (request.method !== "POST") {
+        return Response.json(
+          { error: "Method not allowed" },
+          { status: 405 }
+        );
+      }
+
+      try {
+        const walletAddress = await getAuthenticatedWallet(
+          request,
+          env
+        );
+
+        if (!walletAddress) {
+          return Response.json(
+            { error: "Authentication required or session expired" },
+            { status: 401 }
+          );
+        }
+
+        const result = await retryPendingCheckins(
+          env,
+          walletAddress
+        );
+
+        return Response.json(result, {
+          status: 200,
+          headers: { "Cache-Control": "no-store" }
+        });
+      } catch (error) {
+        console.error("RETRY_PENDING_ERROR:", error);
+
+        return Response.json(
+          { error: "Could not retry pending transactions" },
+          {
+            status: 500,
+            headers: { "Cache-Control": "no-store" }
+          }
         );
       }
     }
@@ -1025,7 +1081,13 @@ checkinButton.addEventListener("click", async () => {
     }
 
     if (!response.ok || !result.success) {
-      throw new Error(result.error || "Check-in verification failed.");
+      if (result.pending) {
+        statusText.textContent =
+          "Transaction confirmed. Verification is pending; try again later.";
+        return;
+      }
+
+      throw new Error(result.error || result.message || "Check-in verification failed.");
     }
 
     statusText.textContent = "On-chain check-in successful!";

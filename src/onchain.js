@@ -1,3 +1,4 @@
+
 import {
   JsonRpcProvider,
   Contract,
@@ -24,9 +25,11 @@ export async function verifyAndSyncCheckin(
 
   const wallet = walletAddress.toLowerCase();
 
+  // Base Mainnet is fixed: avoid unnecessary chain detection.
   const provider = new JsonRpcProvider(
     env.BASE_RPC_URL,
-    8453
+    { name: "base", chainId: 8453 },
+    { staticNetwork: true }
   );
 
   const contract = new Contract(
@@ -37,13 +40,46 @@ export async function verifyAndSyncCheckin(
 
   const contractInterface = new Interface(CONTRACT_ABI);
 
-  const tx = await provider.getTransaction(txHash);
+  // Retry temporary public RPC rate-limit errors.
+  async function rpcWithRetry(operation) {
+    const delays = [500, 1000, 2000, 4000];
+
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await operation();
+      } catch (error) {
+        const message = String(
+          error?.message || error
+        );
+
+        const rateLimited =
+          message.includes("-32007") ||
+          message.includes("429") ||
+          message.includes("25/second request limit") ||
+          message.includes("exceeded maximum retry limit");
+
+        if (!rateLimited || attempt >= delays.length) {
+          throw error;
+        }
+
+        await new Promise(resolve =>
+          setTimeout(resolve, delays[attempt])
+        );
+      }
+    }
+  }
+
+  const tx = await rpcWithRetry(() =>
+    provider.getTransaction(txHash)
+  );
 
   if (!tx) {
     throw new Error("Transaction not found");
   }
 
-  const receipt = await provider.getTransactionReceipt(txHash);
+  const receipt = await rpcWithRetry(() =>
+    provider.getTransactionReceipt(txHash)
+  );
 
   if (!receipt || receipt.status !== 1) {
     throw new Error("Transaction failed or not confirmed");
@@ -89,7 +125,7 @@ export async function verifyAndSyncCheckin(
         break;
       }
     } catch {
-      // Ignore logs that do not match this ABI.
+      // Ignore unrelated logs.
     }
   }
 
@@ -99,7 +135,9 @@ export async function verifyAndSyncCheckin(
 
   const eventDay = Number(checkinEvent.args.day);
 
-  const user = await contract.getUser(walletAddress);
+  const user = await rpcWithRetry(() =>
+    contract.getUser(walletAddress)
+  );
 
   const currentStreak = Number(user.currentStreak);
   const bestStreak = Number(user.bestStreak);

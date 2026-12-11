@@ -10,6 +10,91 @@ import {
   CONTRACT_ABI
 } from "./contract.js";
 
+const delay = ms =>
+  new Promise(resolve => setTimeout(resolve, ms));
+
+function getErrorText(error) {
+  try {
+    return JSON.stringify(error);
+  } catch {
+    return String(error?.message || error);
+  }
+}
+
+function isTemporaryRpcError(error) {
+  const message = getErrorText(error).toLowerCase();
+
+  return (
+    message.includes("-32007") ||
+    message.includes("429") ||
+    message.includes("25/second request limit") ||
+    message.includes("exceeded maximum retry limit") ||
+    message.includes("server escalated") ||
+    message.includes("timeout") ||
+    message.includes("network error") ||
+    message.includes("temporarily unavailable") ||
+    message.includes("missing response")
+  );
+}
+
+async function rpcWithRetry(operation) {
+  const delays = [1000, 2000, 4000, 6000];
+
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await operation();
+    } catch (error) {
+      if (
+        !isTemporaryRpcError(error) ||
+        attempt >= delays.length
+      ) {
+        throw error;
+      }
+
+      await delay(delays[attempt]);
+    }
+  }
+}
+
+async function markPending(env, txHash, wallet) {
+  await env.DB.prepare(`
+    INSERT OR IGNORE INTO pending_checkins (
+      tx_hash,
+      wallet_address,
+      status
+    )
+    VALUES (?, ?, 'pending')
+  `).bind(txHash, wallet).run();
+
+  const existing = await env.DB.prepare(`
+    SELECT wallet_address, status
+    FROM pending_checkins
+    WHERE tx_hash = ?
+  `).bind(txHash).first();
+
+  if (
+    !existing ||
+    existing.wallet_address.toLowerCase() !== wallet
+  ) {
+    throw new Error("Transaction is already associated with another wallet");
+  }
+
+  return existing;
+}
+
+async function updatePendingStatus(
+  env,
+  txHash,
+  status
+) {
+  await env.DB.prepare(`
+    UPDATE pending_checkins
+    SET status = ?,
+        updated_at = CURRENT_TIMESTAMP
+    WHERE tx_hash = ?
+  `).bind(status, txHash).run();
+}
+
 export async function verifyAndSyncCheckin(
   env,
   walletAddress,
@@ -19,13 +104,31 @@ export async function verifyAndSyncCheckin(
     throw new Error("BASE_RPC_URL is not configured");
   }
 
-  if (!/^0x[a-fA-F0-9]{64}$/.test(txHash)) {
+  if (
+    typeof txHash !== "string" ||
+    !/^0x[a-fA-F0-9]{64}$/.test(txHash)
+  ) {
     throw new Error("Invalid transaction hash");
   }
 
   const wallet = walletAddress.toLowerCase();
+  const normalizedHash = txHash.toLowerCase();
 
-  // Base Mainnet is fixed: avoid unnecessary chain detection.
+  // Save the transaction before contacting the RPC.
+  const existing = await markPending(
+    env,
+    normalizedHash,
+    wallet
+  );
+
+  if (existing.status === "completed") {
+    return {
+      success: true,
+      message: "This transaction was already synchronized",
+      transactionHash: normalizedHash
+    };
+  }
+
   const provider = new JsonRpcProvider(
     env.BASE_RPC_URL,
     { name: "base", chainId: 8453 },
@@ -40,167 +143,211 @@ export async function verifyAndSyncCheckin(
 
   const contractInterface = new Interface(CONTRACT_ABI);
 
-  // Retry temporary public RPC rate-limit errors.
-  async function rpcWithRetry(operation) {
-    const delays = [500, 1000, 2000, 4000];
+  try {
+    const tx = await rpcWithRetry(() =>
+      provider.getTransaction(normalizedHash)
+    );
 
-    for (let attempt = 0; ; attempt++) {
-      try {
-        return await operation();
-      } catch (error) {
-        const message = String(
-          error?.message || error
-        );
-
-        const rateLimited =
-          message.includes("-32007") ||
-          message.includes("429") ||
-          message.includes("25/second request limit") ||
-          message.includes("exceeded maximum retry limit");
-
-        if (!rateLimited || attempt >= delays.length) {
-          throw error;
-        }
-
-        await new Promise(resolve =>
-          setTimeout(resolve, delays[attempt])
-        );
-      }
+    if (!tx) {
+      return {
+        success: false,
+        pending: true,
+        transactionHash: normalizedHash,
+        message: "Transaction saved. It will need to be checked again.",
+        error: "Transaction not found yet"
+      };
     }
-  }
 
-  const tx = await rpcWithRetry(() =>
-    provider.getTransaction(txHash)
-  );
+    const receipt = await rpcWithRetry(() =>
+      provider.getTransactionReceipt(normalizedHash)
+    );
 
-  if (!tx) {
-    throw new Error("Transaction not found");
-  }
+    if (!receipt) {
+      return {
+        success: false,
+        pending: true,
+        transactionHash: normalizedHash,
+        message: "Transaction saved. Waiting for confirmation.",
+        error: "Transaction receipt is not available yet"
+      };
+    }
 
-  const receipt = await rpcWithRetry(() =>
-    provider.getTransactionReceipt(txHash)
-  );
+    if (receipt.status !== 1) {
+      await updatePendingStatus(
+        env,
+        normalizedHash,
+        "failed"
+      );
 
-  if (!receipt || receipt.status !== 1) {
-    throw new Error("Transaction failed or not confirmed");
-  }
+      throw new Error("Transaction failed on Base");
+    }
 
-  if (
-    !tx.to ||
-    tx.to.toLowerCase() !== CONTRACT_ADDRESS.toLowerCase()
-  ) {
-    throw new Error("Invalid contract address");
-  }
-
-  if (tx.from.toLowerCase() !== wallet) {
-    throw new Error("Transaction wallet mismatch");
-  }
-
-  const expectedData =
-    contractInterface.encodeFunctionData("checkin");
-
-  if (tx.data.toLowerCase() !== expectedData.toLowerCase()) {
-    throw new Error("Invalid check-in transaction");
-  }
-
-  let checkinEvent = null;
-
-  for (const log of receipt.logs) {
     if (
-      log.address.toLowerCase() !==
-      CONTRACT_ADDRESS.toLowerCase()
+      !tx.to ||
+      tx.to.toLowerCase() !== CONTRACT_ADDRESS.toLowerCase()
     ) {
-      continue;
+      await updatePendingStatus(
+        env,
+        normalizedHash,
+        "failed"
+      );
+
+      throw new Error("Invalid contract address");
     }
 
-    try {
-      const parsed = contractInterface.parseLog(log);
+    if (tx.from.toLowerCase() !== wallet) {
+      await updatePendingStatus(
+        env,
+        normalizedHash,
+        "failed"
+      );
 
+      throw new Error("Transaction wallet mismatch");
+    }
+
+    const expectedData =
+      contractInterface.encodeFunctionData("checkin");
+
+    if (
+      tx.data.toLowerCase() !==
+      expectedData.toLowerCase()
+    ) {
+      await updatePendingStatus(
+        env,
+        normalizedHash,
+        "failed"
+      );
+
+      throw new Error("Invalid check-in transaction");
+    }
+
+    let checkinEvent = null;
+
+    for (const log of receipt.logs) {
       if (
-        parsed &&
-        parsed.name === "Checkin" &&
-        parsed.args.wallet.toLowerCase() === wallet
+        log.address.toLowerCase() !==
+        CONTRACT_ADDRESS.toLowerCase()
       ) {
-        checkinEvent = parsed;
-        break;
+        continue;
       }
-    } catch {
-      // Ignore unrelated logs.
+
+      try {
+        const parsed = contractInterface.parseLog(log);
+
+        if (
+          parsed &&
+          parsed.name === "Checkin" &&
+          parsed.args.wallet.toLowerCase() === wallet
+        ) {
+          checkinEvent = parsed;
+          break;
+        }
+      } catch {
+        // Ignore unrelated logs.
+      }
     }
+
+    if (!checkinEvent) {
+      await updatePendingStatus(
+        env,
+        normalizedHash,
+        "failed"
+      );
+
+      throw new Error("Check-in event not found");
+    }
+
+    const eventDay = Number(checkinEvent.args.day);
+
+    const user = await rpcWithRetry(() =>
+      contract.getUser(wallet)
+    );
+
+    const currentStreak = Number(user.currentStreak);
+    const bestStreak = Number(user.bestStreak);
+    const totalCheckins = Number(user.totalCheckins);
+    const lastCheckinDay = Number(user.lastCheckinDay);
+
+    if (eventDay > lastCheckinDay) {
+      throw new Error("Invalid check-in event");
+    }
+
+    const checkinDate = new Date(
+      eventDay * 86400000
+    ).toISOString().slice(0, 10);
+
+    const lastCheckinDate = new Date(
+      lastCheckinDay * 86400000
+    ).toISOString().slice(0, 10);
+
+    await env.DB.prepare(`
+      INSERT INTO users (
+        wallet_address,
+        current_streak,
+        best_streak,
+        total_checkins,
+        last_checkin
+      )
+      VALUES (?, ?, ?, ?, ?)
+
+      ON CONFLICT(wallet_address) DO UPDATE SET
+        current_streak = excluded.current_streak,
+        best_streak = excluded.best_streak,
+        total_checkins = excluded.total_checkins,
+        last_checkin = excluded.last_checkin
+    `).bind(
+      wallet,
+      currentStreak,
+      bestStreak,
+      totalCheckins,
+      lastCheckinDate
+    ).run();
+
+    await env.DB.prepare(`
+      INSERT INTO checkins (wallet_address, checkin_date)
+      SELECT ?, ?
+      WHERE NOT EXISTS (
+        SELECT 1 FROM checkins
+        WHERE wallet_address = ?
+        AND checkin_date = ?
+      )
+    `).bind(
+      wallet,
+      checkinDate,
+      wallet,
+      checkinDate
+    ).run();
+
+    await updatePendingStatus(
+      env,
+      normalizedHash,
+      "completed"
+    );
+
+    return {
+      success: true,
+      pending: false,
+      message: "On-chain check-in verified",
+      transactionHash: normalizedHash,
+      currentStreak,
+      bestStreak,
+      totalCheckins,
+      checkinDate
+    };
+
+  } catch (error) {
+    console.error("ONCHAIN_VERIFY_ERROR:", error);
+
+    if (isTemporaryRpcError(error)) {
+      return {
+        success: false,
+        pending: true,
+        transactionHash: normalizedHash,
+        message: "Transaction saved. Please retry verification later.",
+        error: "Base RPC is temporarily unavailable"
+      };
+    }
+
+    throw error;
   }
-
-  if (!checkinEvent) {
-    throw new Error("Check-in event not found");
-  }
-
-  const eventDay = Number(checkinEvent.args.day);
-
-  const user = await rpcWithRetry(() =>
-    contract.getUser(walletAddress)
-  );
-
-  const currentStreak = Number(user.currentStreak);
-  const bestStreak = Number(user.bestStreak);
-  const totalCheckins = Number(user.totalCheckins);
-  const lastCheckinDay = Number(user.lastCheckinDay);
-
-  if (eventDay > lastCheckinDay) {
-    throw new Error("Invalid check-in event");
-  }
-
-  const checkinDate = new Date(
-    eventDay * 86400000
-  ).toISOString().slice(0, 10);
-
-  const lastCheckinDate = new Date(
-    lastCheckinDay * 86400000
-  ).toISOString().slice(0, 10);
-
-  await env.DB.prepare(`
-    INSERT INTO users (
-      wallet_address,
-      current_streak,
-      best_streak,
-      total_checkins,
-      last_checkin
-    )
-    VALUES (?, ?, ?, ?, ?)
-
-    ON CONFLICT(wallet_address) DO UPDATE SET
-      current_streak = excluded.current_streak,
-      best_streak = excluded.best_streak,
-      total_checkins = excluded.total_checkins,
-      last_checkin = excluded.last_checkin
-  `).bind(
-    wallet,
-    currentStreak,
-    bestStreak,
-    totalCheckins,
-    lastCheckinDate
-  ).run();
-
-  await env.DB.prepare(`
-    INSERT INTO checkins (wallet_address, checkin_date)
-    SELECT ?, ?
-    WHERE NOT EXISTS (
-      SELECT 1 FROM checkins
-      WHERE wallet_address = ?
-      AND checkin_date = ?
-    )
-  `).bind(
-    wallet,
-    checkinDate,
-    wallet,
-    checkinDate
-  ).run();
-
-  return {
-    success: true,
-    message: "On-chain check-in verified",
-    transactionHash: txHash,
-    currentStreak,
-    bestStreak,
-    totalCheckins,
-    checkinDate
-  };
 }

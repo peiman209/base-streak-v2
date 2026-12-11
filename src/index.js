@@ -36,6 +36,27 @@ async function getAuthenticatedWallet(request, env) {
 }
 
 export default {
+  // Automatic retry of pending on-chain check-ins
+  async scheduled(controller, env, ctx) {
+    ctx.waitUntil(
+      (async () => {
+        try {
+          const result = await retryPendingCheckins(env);
+
+          console.log(
+            "CRON_RETRY_PENDING_RESULT:",
+            JSON.stringify(result)
+          );
+        } catch (error) {
+          console.error(
+            "CRON_RETRY_PENDING_ERROR:",
+            error
+          );
+        }
+      })()
+    );
+  },
+
   async fetch(request, env) {
     const url = new URL(request.url);
 

@@ -33,7 +33,9 @@ function isTemporaryRpcError(error) {
     message.includes("timeout") ||
     message.includes("network error") ||
     message.includes("temporarily unavailable") ||
-    message.includes("missing response")
+    message.includes("missing response") ||
+    message.includes("connection reset") ||
+    message.includes("socket")
   );
 }
 
@@ -182,12 +184,6 @@ export async function verifyAndSyncCheckin(
     }
 
     if (receipt.status !== 1) {
-      await updatePendingStatus(
-        env,
-        normalizedHash,
-        "failed"
-      );
-
       throw new Error("Transaction failed on Base");
     }
 
@@ -195,22 +191,10 @@ export async function verifyAndSyncCheckin(
       !tx.to ||
       tx.to.toLowerCase() !== CONTRACT_ADDRESS.toLowerCase()
     ) {
-      await updatePendingStatus(
-        env,
-        normalizedHash,
-        "failed"
-      );
-
       throw new Error("Invalid contract address");
     }
 
     if (tx.from.toLowerCase() !== wallet) {
-      await updatePendingStatus(
-        env,
-        normalizedHash,
-        "failed"
-      );
-
       throw new Error("Transaction wallet mismatch");
     }
 
@@ -221,12 +205,6 @@ export async function verifyAndSyncCheckin(
       tx.data.toLowerCase() !==
       expectedData.toLowerCase()
     ) {
-      await updatePendingStatus(
-        env,
-        normalizedHash,
-        "failed"
-      );
-
       throw new Error("Invalid check-in transaction");
     }
 
@@ -257,12 +235,6 @@ export async function verifyAndSyncCheckin(
     }
 
     if (!checkinEvent) {
-      await updatePendingStatus(
-        env,
-        normalizedHash,
-        "failed"
-      );
-
       throw new Error("Check-in event not found");
     }
 
@@ -277,7 +249,11 @@ export async function verifyAndSyncCheckin(
     const totalCheckins = Number(user.totalCheckins);
     const lastCheckinDay = Number(user.lastCheckinDay);
 
-    if (eventDay > lastCheckinDay) {
+    if (
+      !Number.isSafeInteger(eventDay) ||
+      !Number.isSafeInteger(lastCheckinDay) ||
+      eventDay > lastCheckinDay
+    ) {
       throw new Error("Invalid check-in event");
     }
 
@@ -356,6 +332,13 @@ export async function verifyAndSyncCheckin(
         error: "Base RPC is temporarily unavailable"
       };
     }
+
+    // Permanent errors must not remain in the retry queue.
+    await updatePendingStatus(
+      env,
+      normalizedHash,
+      "failed"
+    );
 
     throw error;
   }

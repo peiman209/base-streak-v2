@@ -1,8 +1,12 @@
 
+import {
+  verifyAndSyncCheckin,
+  retryPendingCheckins
+} from "./onchain.js";
+
 import { createNonce } from "./nonce.js";
 import { verifyWallet } from "./verify.js";
 import { createSession, verifySession } from "./session.js";
-import { dailyCheckin } from "./checkin.js";
 
 function getSessionToken(request) {
   const cookieHeader = request.headers.get("Cookie") || "";
@@ -17,7 +21,42 @@ function getSessionToken(request) {
     : null;
 }
 
+async function getAuthenticatedWallet(request, env) {
+  const token = getSessionToken(request);
+
+  if (!token) {
+    return null;
+  }
+
+  const walletAddress = await verifySession(env, token);
+
+  return walletAddress
+    ? walletAddress.toLowerCase()
+    : null;
+}
+
 export default {
+  // Automatic retry of pending on-chain check-ins
+  async scheduled(controller, env, ctx) {
+    ctx.waitUntil(
+      (async () => {
+        try {
+          const result = await retryPendingCheckins(env);
+
+          console.log(
+            "CRON_RETRY_PENDING_RESULT:",
+            JSON.stringify(result)
+          );
+        } catch (error) {
+          console.error(
+            "CRON_RETRY_PENDING_ERROR:",
+            error
+          );
+        }
+      })()
+    );
+  },
+
   async fetch(request, env) {
     const url = new URL(request.url);
 
@@ -151,15 +190,10 @@ export default {
       }
 
       try {
-        const token = getSessionToken(request);
-
-        if (!token) {
-          return Response.json({
-            authenticated: false
-          });
-        }
-
-        const walletAddress = await verifySession(env, token);
+        const walletAddress = await getAuthenticatedWallet(
+          request,
+          env
+        );
 
         if (!walletAddress) {
           return Response.json({
@@ -172,7 +206,7 @@ export default {
                   total_checkins, last_checkin
            FROM users
            WHERE wallet_address = ?`
-        ).bind(walletAddress.toLowerCase()).first();
+        ).bind(walletAddress).first();
 
         const today = new Date().toISOString().slice(0, 10);
 
@@ -196,7 +230,7 @@ export default {
       }
     }
 
-    // Daily Check-in
+    // Verify on-chain transaction and sync the leaderboard database
     if (url.pathname === "/api/checkin") {
       if (request.method !== "POST") {
         return Response.json(
@@ -206,36 +240,90 @@ export default {
       }
 
       try {
-        const token = getSessionToken(request);
-
-        if (!token) {
-          return Response.json(
-            { error: "Authentication required" },
-            { status: 401 }
-          );
-        }
-
-        const walletAddress = await verifySession(env, token);
+        const walletAddress = await getAuthenticatedWallet(
+          request,
+          env
+        );
 
         if (!walletAddress) {
           return Response.json(
-            { error: "Invalid or expired session" },
+            { error: "Authentication required or session expired" },
             { status: 401 }
           );
         }
 
-        const result = await dailyCheckin(env, walletAddress);
+        const body = await request.json();
+
+        if (!body || typeof body.txHash !== "string") {
+          return Response.json(
+            { error: "Transaction hash is required" },
+            { status: 400 }
+          );
+        }
+
+        const result = await verifyAndSyncCheckin(
+          env,
+          walletAddress,
+          body.txHash
+        );
 
         return Response.json(result, {
-          status: result.success ? 200 : 409,
+          status: 200,
           headers: { "Cache-Control": "no-store" }
         });
       } catch (error) {
         console.error("CHECKIN_ERROR:", error);
 
         return Response.json(
-          { error: "Check-in failed" },
-          { status: 500 }
+          { error: error.message || "Check-in verification failed" },
+          {
+            status: 400,
+            headers: { "Cache-Control": "no-store" }
+          }
+        );
+      }
+    }
+
+    // Retry pending check-ins belonging only to the authenticated wallet
+    if (url.pathname === "/api/retry-pending") {
+      if (request.method !== "POST") {
+        return Response.json(
+          { error: "Method not allowed" },
+          { status: 405 }
+        );
+      }
+
+      try {
+        const walletAddress = await getAuthenticatedWallet(
+          request,
+          env
+        );
+
+        if (!walletAddress) {
+          return Response.json(
+            { error: "Authentication required or session expired" },
+            { status: 401 }
+          );
+        }
+
+        const result = await retryPendingCheckins(
+          env,
+          walletAddress
+        );
+
+        return Response.json(result, {
+          status: 200,
+          headers: { "Cache-Control": "no-store" }
+        });
+      } catch (error) {
+        console.error("RETRY_PENDING_ERROR:", error);
+
+        return Response.json(
+          { error: "Could not retry pending transactions" },
+          {
+            status: 500,
+            headers: { "Cache-Control": "no-store" }
+          }
         );
       }
     }
@@ -634,11 +722,20 @@ td{
 
 </div>
 
+<script src="https://cdn.jsdelivr.net/npm/ethers@6.15.0/dist/ethers.umd.min.js"></script>
 <script>
 const connectButton = document.getElementById("connect");
 const checkinButton = document.getElementById("checkin");
 const statusText = document.getElementById("status");
 const description = document.getElementById("description");
+
+const CONTRACT_ADDRESS = "0xA5aBcb531a83f3f9f0AD3c884573138f58845234";
+
+const CONTRACT_ABI = [
+  "function checkin()",
+  "function getUser(address wallet) view returns (uint256 currentStreak, uint256 bestStreak, uint256 totalCheckins, uint256 lastCheckinDay)",
+  "event Checkin(address indexed wallet, uint256 day, uint256 currentStreak, uint256 totalCheckins)"
+];
 
 let authenticated = false;
 let busy = false;
@@ -903,33 +1000,118 @@ checkinButton.addEventListener("click", async () => {
   busy = true;
   checkinButton.disabled = true;
 
-  statusText.textContent =
-    "Submitting daily check-in...";
-
   try {
+    if (!window.ethereum) {
+      throw new Error("Please install Rabby or MetaMask.");
+    }
+
+    const accounts = await window.ethereum.request({
+      method: "eth_requestAccounts"
+    });
+
+    if (!accounts.length) {
+      throw new Error("No wallet account found.");
+    }
+
+    const meResponse = await fetch("/api/me", {
+      credentials: "same-origin",
+      cache: "no-store"
+    });
+
+    const me = await meResponse.json();
+
+    if (!meResponse.ok || !me.authenticated) {
+      authenticated = false;
+      throw new Error("Session expired. Please connect again.");
+    }
+
+    if (
+      accounts[0].toLowerCase() !==
+      me.walletAddress.toLowerCase()
+    ) {
+      throw new Error("Connected wallet does not match your login.");
+    }
+
+    let chainId = await window.ethereum.request({
+      method: "eth_chainId"
+    });
+
+    if (chainId !== "0x2105") {
+      await window.ethereum.request({
+        method: "wallet_switchEthereumChain",
+        params: [{ chainId: "0x2105" }]
+      });
+
+      chainId = await window.ethereum.request({
+        method: "eth_chainId"
+      });
+    }
+
+    if (chainId !== "0x2105") {
+      throw new Error("Please switch your wallet to Base Mainnet.");
+    }
+
+    if (!window.ethers) {
+      throw new Error("Ethers library could not be loaded. Refresh the page.");
+    }
+
+    statusText.textContent = "Preparing on-chain check-in...";
+
+    const browserProvider = new ethers.BrowserProvider(window.ethereum);
+    const signer = await browserProvider.getSigner();
+
+    const contract = new ethers.Contract(
+      CONTRACT_ADDRESS,
+      CONTRACT_ABI,
+      signer
+    );
+
+    statusText.textContent =
+      "Please confirm the transaction in your wallet.";
+
+    const tx = await contract.checkin();
+
+    statusText.textContent =
+      "Waiting for Base Mainnet confirmation...";
+
+    const receipt = await tx.wait();
+
+    if (!receipt || receipt.status !== 1) {
+      throw new Error("Transaction failed.");
+    }
+
+    statusText.textContent =
+      "Transaction confirmed. Verifying check-in...";
+
     const response = await fetch("/api/checkin", {
       method: "POST",
-      credentials: "same-origin"
+      credentials: "same-origin",
+      headers: {
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        txHash: tx.hash
+      })
     });
 
     const result = await response.json();
 
     if (response.status === 401) {
       authenticated = false;
-      checkinButton.textContent = "Connect wallet first";
-      statusText.textContent =
-        "Session expired. Please connect again.";
-      return;
+      throw new Error("Session expired. Please connect again.");
     }
 
-    if (!response.ok) {
-      throw new Error(
-        result.error || "Check-in failed"
-      );
+    if (!response.ok || !result.success) {
+      if (result.pending) {
+        statusText.textContent =
+          "Transaction confirmed. Verification is pending; try again later.";
+        return;
+      }
+
+      throw new Error(result.error || result.message || "Check-in verification failed.");
     }
 
-    statusText.textContent =
-      "Daily check-in successful!";
+    statusText.textContent = "On-chain check-in successful!";
 
     await loadSession();
     await loadLeaderboard();
@@ -937,8 +1119,23 @@ checkinButton.addEventListener("click", async () => {
   } catch (error) {
     console.error("CHECKIN_ERROR:", error);
 
-    statusText.textContent =
-      error.message || "Check-in failed.";
+    const message =
+      error?.reason ||
+      error?.shortMessage ||
+      error?.info?.error?.message ||
+      error?.message ||
+      "Check-in failed.";
+
+    if (
+      message.toLowerCase().includes("already checked in today") ||
+      message.toLowerCase().includes("execution reverted")
+    ) {
+      statusText.textContent =
+        "You may have already checked in today. Refreshing your stats...";
+      await loadSession();
+    } else {
+      statusText.textContent = message;
+    }
 
     checkinButton.disabled = false;
 

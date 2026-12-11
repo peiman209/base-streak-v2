@@ -76,7 +76,9 @@ async function markPending(env, txHash, wallet) {
     !existing ||
     existing.wallet_address.toLowerCase() !== wallet
   ) {
-    throw new Error("Transaction is already associated with another wallet");
+    throw new Error(
+      "Transaction is already associated with another wallet"
+    );
   }
 
   return existing;
@@ -114,7 +116,6 @@ export async function verifyAndSyncCheckin(
   const wallet = walletAddress.toLowerCase();
   const normalizedHash = txHash.toLowerCase();
 
-  // Save the transaction before contacting the RPC.
   const existing = await markPending(
     env,
     normalizedHash,
@@ -124,7 +125,17 @@ export async function verifyAndSyncCheckin(
   if (existing.status === "completed") {
     return {
       success: true,
+      pending: false,
       message: "This transaction was already synchronized",
+      transactionHash: normalizedHash
+    };
+  }
+
+  if (existing.status === "failed") {
+    return {
+      success: false,
+      pending: false,
+      message: "This transaction was previously marked as failed",
       transactionHash: normalizedHash
     };
   }
@@ -153,8 +164,7 @@ export async function verifyAndSyncCheckin(
         success: false,
         pending: true,
         transactionHash: normalizedHash,
-        message: "Transaction saved. It will need to be checked again.",
-        error: "Transaction not found yet"
+        message: "Waiting for transaction to become available."
       };
     }
 
@@ -167,8 +177,7 @@ export async function verifyAndSyncCheckin(
         success: false,
         pending: true,
         transactionHash: normalizedHash,
-        message: "Transaction saved. Waiting for confirmation.",
-        error: "Transaction receipt is not available yet"
+        message: "Waiting for transaction confirmation."
       };
     }
 
@@ -350,4 +359,72 @@ export async function verifyAndSyncCheckin(
 
     throw error;
   }
+}
+
+// Retry up to five pending transactions.
+export async function retryPendingCheckins(
+  env,
+  walletAddress = null
+) {
+  let query = `
+    SELECT tx_hash, wallet_address
+    FROM pending_checkins
+    WHERE status = 'pending'
+  `;
+
+  let statement;
+
+  if (walletAddress) {
+    query += ` AND wallet_address = ?`;
+
+    statement = env.DB.prepare(
+      query + " ORDER BY created_at ASC LIMIT 5"
+    ).bind(walletAddress.toLowerCase());
+  } else {
+    statement = env.DB.prepare(
+      query + " ORDER BY created_at ASC LIMIT 5"
+    );
+  }
+
+  const result = await statement.all();
+  const transactions = result.results || [];
+
+  let completed = 0;
+  let pending = 0;
+  let failed = 0;
+
+  for (const item of transactions) {
+    try {
+      const verification = await verifyAndSyncCheckin(
+        env,
+        item.wallet_address,
+        item.tx_hash
+      );
+
+      if (
+        verification.success &&
+        !verification.pending
+      ) {
+        completed++;
+      } else {
+        pending++;
+      }
+    } catch (error) {
+      failed++;
+
+      console.error(
+        "PENDING_RETRY_ERROR:",
+        item.tx_hash,
+        error
+      );
+    }
+  }
+
+  return {
+    success: true,
+    checked: transactions.length,
+    completed,
+    pending,
+    failed
+  };
 }
